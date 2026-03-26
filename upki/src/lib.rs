@@ -25,6 +25,10 @@ pub use fetch::FetchError;
 pub mod revocation;
 use crate::revocation::RevocationConfig;
 
+/// Fetching intermediate certificates to assist chain building.
+pub mod intermediates;
+use crate::intermediates::IntermediatesConfig;
+
 /// Foreign function interface.
 #[cfg(feature = "capi")]
 pub mod ffi;
@@ -38,12 +42,22 @@ pub async fn fetch(dry_run: bool, config: &Config) -> Result<(), FetchError> {
 /// `upki` configuration.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[non_exhaustive]
 pub struct Config {
     /// Where to store cache files.
     pub cache_dir: PathBuf,
 
     /// Configuration for crlite-style revocation.
     pub revocation: RevocationConfig,
+
+    /// Configuration for intermediate preloading.
+    ///
+    /// This is optional, and if absent intermediates are not fetched.
+    ///
+    /// If the configuration section is provided but empty (ie, just `[intermediates]\n`), then it
+    /// is fetched using the default URL.
+    #[serde(default)]
+    pub intermediates: Option<IntermediatesConfig>,
 }
 
 impl Config {
@@ -86,6 +100,7 @@ impl Config {
                 }
             },
             revocation: RevocationConfig::default(),
+            intermediates: None,
         })
     }
 
