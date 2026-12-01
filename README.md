@@ -4,12 +4,18 @@
 
 **upki** implements platform-independent browser-grade certificate infrastructure.
 
+> [!IMPORTANT]
+> Help [sponsor upki] to make your TLS clients more secure, now and in the
+> future.
+
 The first goal of this project is to provide reliable, privacy-preserving
 and efficient certificate revocation building on foundational work by Mozilla.
 
 Later goals include intermediate preloading, certificate transparency enforcement,
 replicating common root distrust processes, and supporting deployment of
 Merkle Tree Certificates.
+
+[sponsor upki]: https://upki.rustls.dev/funding.html
 
 # Frequently asked questions
 
