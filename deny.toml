@@ -10,3 +10,10 @@ allow = [
   "Unicode-3.0",
 ]
 private = { ignore = true }
+
+[advisories]
+ignore = [
+  # Only revoke-test pulls in time, through x509-parser. That path never calls
+  # the RFC 2822 parser. The fix in time 0.3.47 requires Rust 1.88 (MSRV is 1.85).
+  "RUSTSEC-2026-0009",
+]
