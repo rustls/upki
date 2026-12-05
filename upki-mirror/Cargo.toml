@@ -1,6 +1,6 @@
 [package]
 name = "upki-mirror"
-version = "0.2.0"
+version = "0.2.1"
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
