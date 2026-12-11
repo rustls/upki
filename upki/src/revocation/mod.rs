@@ -4,6 +4,8 @@ use core::iter;
 use core::str::FromStr;
 use core::{fmt, str};
 use std::io;
+#[cfg(feature = "__fetch")]
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -29,29 +31,6 @@ pub(crate) mod index;
 use index::Index;
 
 pub use crate::data::{Manifest, ManifestFile};
-
-/// Update the local revocation cache by fetching updates over the network.
-///
-/// `dry_run` means this call fetches the new manifest, but does not fetch any
-/// required files; but the necessary files are printed to stdout.  Therefore
-/// such a call is not completely "dry" -- perhaps "moist".
-#[cfg(feature = "__fetch")]
-pub(crate) async fn fetch(dry_run: bool, config: &Config) -> Result<(), FetchError> {
-    let cache_dir = config.revocation_cache_dir();
-    debug!(
-        "fetching {} into {:?}...",
-        &config.revocation.fetch_url, &cache_dir,
-    );
-
-    FetchContext {
-        cache_dir,
-        fetch_url: &config.revocation.fetch_url,
-        managed_extensions: MANAGED_EXTENSIONS,
-        post_process: Some(&RevocationIndexer),
-    }
-    .fetch(dry_run)
-    .await
-}
 
 /// Revocation data store used for querying the revocation status of certificates.
 pub struct Store {
@@ -79,7 +58,7 @@ impl Store {
             &manifest,
             None::<iter::Empty<&str>>,
             &FetchContext {
-                cache_dir: self.cache_dir.clone(),
+                cache_dir: &self.cache_dir,
                 fetch_url: "https://.../",
                 managed_extensions: MANAGED_EXTENSIONS,
                 post_process: Some(&RevocationIndexer),
@@ -284,6 +263,27 @@ impl RevocationStatus {
 pub struct RevocationConfig {
     /// Where to fetch revocation data files.
     fetch_url: String,
+}
+
+impl RevocationConfig {
+    /// Update the local revocation cache by fetching updates over the network.
+    ///
+    /// `dry_run` means this call fetches the new manifest, but does not fetch any
+    /// required files; but the necessary files are printed to stdout.  Therefore
+    /// such a call is not completely "dry" -- perhaps "moist".
+    #[cfg(feature = "__fetch")]
+    pub(crate) async fn fetch(&self, dry_run: bool, cache_dir: &Path) -> Result<(), FetchError> {
+        debug!("fetching {} into {:?}...", &self.fetch_url, &cache_dir,);
+
+        FetchContext {
+            cache_dir,
+            fetch_url: &self.fetch_url,
+            managed_extensions: MANAGED_EXTENSIONS,
+            post_process: Some(&RevocationIndexer),
+        }
+        .fetch(dry_run)
+        .await
+    }
 }
 
 impl Default for RevocationConfig {
