@@ -36,11 +36,15 @@ pub mod ffi;
 /// Update the local caches by fetching new data from the network.
 #[cfg(feature = "__fetch")]
 pub async fn fetch(dry_run: bool, config: &Config) -> Result<(), FetchError> {
-    config
-        .revocation
-        .fetch(dry_run, &config.revocation_cache_dir())
-        .await?;
-    intermediates::fetch(dry_run, config).await
+    if let Some(revocation) = &config.revocation {
+        revocation
+            .fetch(dry_run, &config.revocation_cache_dir())
+            .await?;
+    }
+
+    intermediates::fetch(dry_run, config).await?;
+
+    Ok(())
 }
 
 /// `upki` configuration.
@@ -52,7 +56,7 @@ pub struct Config {
     pub cache_dir: PathBuf,
 
     /// Configuration for crlite-style revocation.
-    pub revocation: RevocationConfig,
+    pub revocation: Option<RevocationConfig>,
 
     /// Configuration for intermediate preloading.
     ///
@@ -92,18 +96,20 @@ impl Config {
     /// Return a sensible default configuration.
     pub fn try_default() -> Result<Self, Error> {
         let user_cache = project_dirs()?.cache_dir().to_owned();
-        Ok(Self {
-            cache_dir: match user_cache.exists() {
-                true => user_cache,
-                false => {
-                    let system_cache = platform::system_cache_dir()?;
-                    match system_cache.exists() {
-                        true => system_cache,
-                        false => user_cache,
-                    }
+        let cache_dir = match user_cache.exists() {
+            true => user_cache,
+            false => {
+                let system_cache = platform::system_cache_dir()?;
+                match system_cache.exists() {
+                    true => system_cache,
+                    false => user_cache,
                 }
-            },
-            revocation: RevocationConfig::default(),
+            }
+        };
+
+        Ok(Self {
+            revocation: Some(RevocationConfig::default()),
+            cache_dir,
             intermediates: None,
         })
     }
