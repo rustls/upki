@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 
 use directories::ProjectDirs;
+use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod sha256;
@@ -32,6 +33,44 @@ use crate::intermediates::IntermediatesConfig;
 /// Foreign function interface.
 #[cfg(feature = "capi")]
 pub mod ffi;
+
+/// Main API for checking certificate paths.
+pub struct Store {
+    _config: Config,
+    policy: Policy,
+    revocation: Option<revocation::Store>,
+}
+
+impl Store {
+    /// Create a new `Store` with the given configuration.
+    pub fn new(policy: Policy, config: Config) -> Self {
+        Self {
+            revocation: config
+                .revocation
+                .as_ref()
+                .map(|_| revocation::Store::from_config(&config)),
+            _config: config,
+            policy,
+        }
+    }
+
+    /// Verify the certificate path represented by `certificates`.
+    ///
+    /// The first element in `certificates` **must** be the end-entity certificate.  The
+    /// end-entity certificate's issuer **must** be present in any of the certificates.
+    ///
+    /// Note this interface **only** checks the end-entity certificate for revocation.  It does
+    /// **not** check any of the certificates for validity: it assumes the caller has done any
+    /// required checks before calling this interface (path building, naming validation,
+    /// expiry checking, etc.).
+    pub fn check_path(&self, certificates: &[CertificateDer<'_>]) -> Result<(), Error> {
+        if let Some(revocation) = &self.revocation {
+            revocation.check_path(certificates, &self.policy)?;
+        }
+
+        Ok(())
+    }
+}
 
 /// Update the local caches by fetching new data from the network.
 #[cfg(feature = "__fetch")]

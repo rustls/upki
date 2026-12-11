@@ -201,6 +201,8 @@ pub enum upki_result {
     UPKI_ERR_REVOCATION_INDEX_DECODE = 75,
     /// No revocation data is present in the cache.
     UPKI_ERR_REVOCATION_NO_DATA = 76,
+    /// No SCTs were found in the end-entity certificate.
+    UPKI_ERR_REVOCATION_NO_SCTS = 77,
 }
 
 impl upki_result {
@@ -249,6 +251,9 @@ impl upki_result {
             }
             Self::UPKI_ERR_REVOCATION_INDEX_DECODE => c"failed to decode the index file",
             Self::UPKI_ERR_REVOCATION_NO_DATA => c"no revocation data is present in the cache",
+            Self::UPKI_ERR_REVOCATION_NO_SCTS => {
+                c"no SCTs were found in the end-entity certificate"
+            }
         }
     }
 
@@ -291,6 +296,7 @@ impl From<Error> for upki_result {
             Error::NoCacheDirectoryFound => Self::UPKI_ERR_NO_CACHE_DIR,
             Error::NoConfigDirectoryFound => Self::UPKI_ERR_NO_CONFIG_DIR,
             Error::NoValidHomeDirectory => Self::UPKI_ERR_NO_HOME_DIR,
+            Error::Revocation(revocation::Error::CertainlyRevoked) => Self::UPKI_REVOCATION_REVOKED,
             Error::Revocation(revocation::Error::FileDecode { .. }) => {
                 Self::UPKI_ERR_REVOCATION_FILE_DECODE
             }
@@ -320,6 +326,7 @@ impl From<Error> for upki_result {
                 Self::UPKI_ERR_REVOCATION_INVALID_TIMESTAMP
             }
             Error::Revocation(revocation::Error::NoIssuer) => Self::UPKI_ERR_REVOCATION_NO_ISSUER,
+            Error::Revocation(revocation::Error::NoScts) => Self::UPKI_ERR_REVOCATION_NO_SCTS,
             Error::Revocation(revocation::Error::TooFewCertificates) => {
                 Self::UPKI_ERR_REVOCATION_TOO_FEW_CERTS
             }
