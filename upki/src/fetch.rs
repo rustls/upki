@@ -34,7 +34,7 @@ use crate::sha256;
 /// Everything `fetch()` needs to know about one cache directory.
 pub(crate) struct FetchContext<'a> {
     /// The local directory that mirrors `fetch_url`.
-    pub(crate) cache_dir: PathBuf,
+    pub(crate) cache_dir: &'a Path,
 
     /// The base URL that `cache_dir` mirrors.  Ends in a `/`.
     pub(crate) fetch_url: &'a str,
@@ -71,7 +71,7 @@ impl FetchContext<'_> {
                 url: manifest_url.clone(),
             })?;
 
-        let old_manifest = match Manifest::from_cache(&self.cache_dir) {
+        let old_manifest = match Manifest::from_cache(self.cache_dir) {
             Ok(manifest) => Some(manifest),
             Err(error) => {
                 debug!(%error, "cannot read existing manifest");
@@ -186,7 +186,7 @@ impl Plan {
         old_files: Option<impl Iterator<Item = &'a str>>,
         cx: &FetchContext<'_>,
     ) -> Result<Self, FetchError> {
-        let local = cx.cache_dir.as_path();
+        let local = cx.cache_dir;
         let mut steps = Vec::new();
 
         // Collect unwanted files for deletion
