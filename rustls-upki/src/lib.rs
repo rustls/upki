@@ -13,10 +13,11 @@ use rustls::{
     CertRevocationListError, CertificateError, DigitallySignedStruct, DistinguishedName,
     ExtendedKeyPurpose, RootCertStore, SignatureScheme, SupportedCipherSuite,
 };
+pub use upki::Policy;
 use upki::revocation::{
     self, CertSerial, CtTimestamp, IssuerSpkiHash, RevocationCheckInput, RevocationStatus, Store,
 };
-use upki::{self, Config, ConfigPath};
+use upki::{Config, ConfigPath, Outcome};
 use webpki::sct::Error::UnsupportedSctVersion;
 use webpki::{EndEntityCert, InvalidNameContext, KeyUsage, VerifiedPath};
 
@@ -72,8 +73,14 @@ impl ServerVerifier {
         // to forefront prior to any networking.
         let store = Store::from_config(&config);
         if let Err(revocation::Error::NoData { .. }) = store.validate() {
-            let _ = policy.missing_data.as_result()?;
-        };
+            match policy.missing_data {
+                Outcome::Allowed => {}
+                Outcome::TreatAsRevoked => return Err(CertificateError::Revoked.into()),
+                Outcome::Error => {
+                    return Err(rustls::Error::General("upki data is missing".into()));
+                }
+            }
+        }
 
         Ok(Self {
             provider,
@@ -120,7 +127,11 @@ impl ServerVerifier {
         // Lacking SCTs means we cannot check revocation, and the certificate
         // probably is not publicly trusted anyway.
         if sct_timestamps.is_empty() {
-            return self.policy.cert_has_no_scts.as_result();
+            return match self.policy.cert_has_no_scts {
+                Outcome::Allowed => Ok(RevocationStatus::NotCoveredByRevocationData),
+                Outcome::TreatAsRevoked => Err(CertificateError::Revoked.into()),
+                Outcome::Error => Err(rustls::Error::General("no SCT timestamps found".into())),
+            };
         }
 
         let input = RevocationCheckInput::new(
@@ -136,7 +147,11 @@ impl ServerVerifier {
 
         match Store::from_config(&self.config).check(&input) {
             Ok(rs) => Ok(rs),
-            Err(revocation::Error::NoData { .. }) => self.policy.missing_data.as_result(),
+            Err(revocation::Error::NoData { .. }) => match self.policy.missing_data {
+                Outcome::Allowed => Ok(RevocationStatus::NotCoveredByRevocationData),
+                Outcome::TreatAsRevoked => Err(CertificateError::Revoked.into()),
+                Outcome::Error => Err(rustls::Error::General("no revocation data".into())),
+            },
             Err(e) => Err(rustls::Error::General(e.to_string())),
         }
     }
@@ -172,11 +187,13 @@ impl ServerCertVerifier for ServerVerifier {
 
         match self.check_revocation_status(&verified_path)? {
             RevocationStatus::NotRevoked => Ok(ServerCertVerified::assertion()),
-            RevocationStatus::NotCoveredByRevocationData => self
-                .policy
-                .cert_not_covered
-                .as_result()
-                .map(|_| ServerCertVerified::assertion()),
+            RevocationStatus::NotCoveredByRevocationData => match self.policy.cert_not_covered {
+                Outcome::Allowed => Ok(ServerCertVerified::assertion()),
+                Outcome::TreatAsRevoked => Err(CertificateError::Revoked.into()),
+                Outcome::Error => Err(rustls::Error::General(
+                    "certificate not covered by revocation data".into(),
+                )),
+            },
             RevocationStatus::CertainlyRevoked => Err(CertificateError::Revoked.into()),
         }
     }
@@ -240,58 +257,6 @@ impl fmt::Debug for ServerVerifier {
             .field("config", &config)
             .field("policy", &policy)
             .finish_non_exhaustive()
-    }
-}
-
-/// Controls the error behavior of this crate.
-#[derive(Debug)]
-pub struct Policy {
-    /// What to do if upki filter data is missing
-    pub missing_data: Outcome,
-
-    /// What to do if upki filter data does not cover a certificate
-    ///
-    /// A certificate can be not covered by the crlite filter if:
-    ///
-    /// - the data is out of date, perhaps because it has not been fetched recently.
-    /// - the data does not cover the certificate, because the backend processing does not cover
-    ///   it (at the time of writing, this is the case for some certifcates).
-    pub cert_not_covered: Outcome,
-
-    /// What to do if certificate was not logged in CT
-    pub cert_has_no_scts: Outcome,
-}
-
-impl Default for Policy {
-    fn default() -> Self {
-        Self {
-            missing_data: Outcome::Error(rustls::Error::General("upki data is missing".into())),
-            cert_not_covered: Outcome::Allowed,
-            cert_has_no_scts: Outcome::Allowed,
-        }
-    }
-}
-
-/// For a given item in a [`Policy`], controls what the outcome is.
-#[derive(Debug)]
-pub enum Outcome {
-    /// It's not an error.
-    Allowed,
-
-    /// The certificate is treated as revoked.
-    TreatAsRevoked,
-
-    /// The given error is returned.
-    Error(rustls::Error),
-}
-
-impl Outcome {
-    fn as_result(&self) -> Result<RevocationStatus, rustls::Error> {
-        match self {
-            Self::Allowed => Ok(RevocationStatus::NotCoveredByRevocationData),
-            Self::TreatAsRevoked => Err(CertificateError::Revoked.into()),
-            Self::Error(err) => Err(err.clone()),
-        }
     }
 }
 
