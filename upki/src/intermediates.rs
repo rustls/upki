@@ -43,7 +43,7 @@ pub(crate) async fn fetch(dry_run: bool, config: &Config) -> Result<(), FetchErr
     info!("fetching intermediates from {fetch_url} into {cache_dir:?}...",);
 
     FetchContext {
-        cache_dir,
+        cache_dir: &cache_dir,
         fetch_url,
         managed_extensions: MANAGED_EXTENSIONS,
         post_process: None,
@@ -70,7 +70,7 @@ pub fn verify(config: &Config) -> Result<(), FetchError> {
         &manifest,
         None::<iter::Empty<&str>>,
         &FetchContext {
-            cache_dir,
+            cache_dir: &cache_dir,
             fetch_url: "https://.../",
             managed_extensions: MANAGED_EXTENSIONS,
             post_process: None,

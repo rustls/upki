@@ -36,7 +36,10 @@ pub mod ffi;
 /// Update the local caches by fetching new data from the network.
 #[cfg(feature = "__fetch")]
 pub async fn fetch(dry_run: bool, config: &Config) -> Result<(), FetchError> {
-    revocation::fetch(dry_run, config).await?;
+    config
+        .revocation
+        .fetch(dry_run, &config.revocation_cache_dir())
+        .await?;
     intermediates::fetch(dry_run, config).await
 }
 
