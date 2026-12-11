@@ -124,6 +124,10 @@ typedef enum upki_result {
    * No revocation data is present in the cache.
    */
   UPKI_ERR_REVOCATION_NO_DATA = 76,
+  /**
+   * No SCTs were found in the end-entity certificate.
+   */
+  UPKI_ERR_REVOCATION_NO_SCTS = 77,
 } upki_result;
 
 /**
