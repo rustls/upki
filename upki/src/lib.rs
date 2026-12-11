@@ -223,6 +223,48 @@ mod platform {
     }
 }
 
+/// Controls the error behavior of this crate.
+#[derive(Debug)]
+pub struct Policy {
+    /// What to do if upki filter data is missing
+    pub missing_data: Outcome,
+
+    /// What to do if upki filter data does not cover a certificate
+    ///
+    /// A certificate can be not covered by the crlite filter if:
+    ///
+    /// - the data is out of date, perhaps because it has not been fetched recently.
+    /// - the data does not cover the certificate, because the backend processing does not cover
+    ///   it (at the time of writing, this is the case for some certifcates).
+    pub cert_not_covered: Outcome,
+
+    /// What to do if certificate was not logged in CT
+    pub cert_has_no_scts: Outcome,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            missing_data: Outcome::Error,
+            cert_not_covered: Outcome::Allowed,
+            cert_has_no_scts: Outcome::Allowed,
+        }
+    }
+}
+
+/// For a given item in a [`Policy`], controls what the outcome is.
+#[derive(Debug)]
+pub enum Outcome {
+    /// It's not an error.
+    Allowed,
+
+    /// The certificate is treated as revoked.
+    TreatAsRevoked,
+
+    /// Yield an error.
+    Error,
+}
+
 /// Errors for the upki library API.
 #[non_exhaustive]
 #[derive(Debug)]
