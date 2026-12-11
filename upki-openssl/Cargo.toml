@@ -12,7 +12,7 @@ capi = []
 [dependencies]
 openssl-sys = { workspace = true }
 rustls-pki-types.workspace = true
-upki = { version = "1", path = "../upki", features = ["capi"] }
+upki = { version = "2", path = "../upki", features = ["capi"] }
 
 [dev-dependencies]
 cbindgen.workspace = true

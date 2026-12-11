@@ -19,7 +19,7 @@ rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-upki = { version = "1.0.0", path = "../upki" }
+upki = { version = "2", path = "../upki" }
 
 [dev-dependencies]
 base64.workspace = true
