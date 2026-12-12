@@ -34,6 +34,8 @@ impl ServerVerifier {
     /// Make a verifier that checks revocation status using upki.
     ///
     /// This first verifies the certificate using the `webpki` crate, against the supplied `roots`.
+    /// Any preloaded intermediate certificates (see below) are used as additional candidates
+    /// when building a path to one of the `roots`, alongside those sent by the server.
     /// This uses cryptography specified in `provider`.
     ///
     /// `config_path` points to where the upki configuration file can be found -- if it is
@@ -169,7 +171,8 @@ impl ServerCertVerifier for ServerVerifier {
         let ee = EndEntityCert::try_from(end_entity).map_err(webpki_error)?;
 
         let verified_path = PathBuilder::new(
-            &[intermediates],
+            // Those sent by the peer are consulted first.
+            &[intermediates, &self.intermediates],
             None,
             &ExtendedKeyUsage::SERVER_AUTH,
             self.provider
@@ -407,6 +410,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
     use tempfile::TempDir;
 
     use super::*;
@@ -451,11 +455,153 @@ mod tests {
         );
     }
 
+    /// A server which sends only its end-entity certificate can be verified
+    /// if (and only if) its intermediate is preloaded.
+    #[test]
+    fn preloaded_intermediate_completes_path() {
+        let pki = Pki::new();
+        let temp = TempDir::new().unwrap();
+        let cache = temp.path().join("intermediates");
+        fs::create_dir(&cache).unwrap();
+        // alongside others, which do not help
+        for name in ["01.pem", "02.pem", "ff.pem"] {
+            fs::copy(
+                Path::new(TYPICAL_INTERMEDIATES)
+                    .join("intermediates")
+                    .join(name),
+                cache.join(name),
+            )
+            .unwrap();
+        }
+        fs::write(cache.join("80.pem"), &pki.intermediate_pem).unwrap();
+
+        let with = verifier_with_roots(&temp, temp.path(), true, pki.roots()).unwrap();
+        assert_eq!(with.intermediates.len(), 4);
+        pki.verify(&with, &[]).unwrap();
+
+        let without = verifier_with_roots(&temp, temp.path(), false, pki.roots()).unwrap();
+        assert!(without.intermediates.is_empty());
+        assert_eq!(
+            pki.verify(&without, &[]).unwrap_err(),
+            rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer)
+        );
+
+        // and it still works in the normal way
+        pki.verify(&without, core::slice::from_ref(&pki.intermediate))
+            .unwrap();
+        pki.verify(&with, core::slice::from_ref(&pki.intermediate))
+            .unwrap();
+    }
+
+    /// Preloaded intermediates are not trusted: one cannot make a path
+    /// to a root which is not configured.
+    #[test]
+    fn preloaded_intermediate_is_not_trusted() {
+        let pki = Pki::new();
+        let temp = TempDir::new().unwrap();
+        let cache = temp.path().join("intermediates");
+        fs::create_dir(&cache).unwrap();
+        fs::write(cache.join("80.pem"), &pki.intermediate_pem).unwrap();
+
+        // This root has the same name as the one in `pki`, but a different key.
+        let other_roots = Pki::new().roots();
+        let verifier = verifier_with_roots(&temp, temp.path(), true, other_roots).unwrap();
+        assert_eq!(verifier.intermediates.len(), 1);
+        assert_eq!(
+            pki.verify(&verifier, &[]).unwrap_err(),
+            rustls::Error::InvalidCertificate(CertificateError::BadSignature)
+        );
+
+        let no_roots = verifier_with_roots(&temp, temp.path(), true, RootCertStore::empty());
+        assert_eq!(
+            pki.verify(&no_roots.unwrap(), &[])
+                .unwrap_err(),
+            rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer)
+        );
+    }
+
+    /// A root, an intermediate it issued, and an end-entity issued by that.
+    struct Pki {
+        root: CertificateDer<'static>,
+        intermediate: CertificateDer<'static>,
+        intermediate_pem: String,
+        end_entity: CertificateDer<'static>,
+    }
+
+    impl Pki {
+        fn new() -> Self {
+            let root_key = KeyPair::generate().unwrap();
+            let root_params = ca_params("test root");
+            let root = root_params
+                .self_signed(&root_key)
+                .unwrap();
+            let root_issuer = Issuer::from_params(&root_params, &root_key);
+
+            let intermediate_key = KeyPair::generate().unwrap();
+            let intermediate_params = ca_params("test intermediate");
+            let intermediate = intermediate_params
+                .signed_by(&intermediate_key, &root_issuer)
+                .unwrap();
+            let intermediate_issuer = Issuer::from_params(&intermediate_params, &intermediate_key);
+
+            let end_entity = CertificateParams::new(vec![SERVER_NAME.to_string()])
+                .unwrap()
+                .signed_by(&KeyPair::generate().unwrap(), &intermediate_issuer)
+                .unwrap();
+
+            Self {
+                root: root.der().clone(),
+                intermediate: intermediate.der().clone(),
+                intermediate_pem: intermediate.pem(),
+                end_entity: end_entity.der().clone(),
+            }
+        }
+
+        fn roots(&self) -> RootCertStore {
+            let mut roots = RootCertStore::empty();
+            roots.add(self.root.clone()).unwrap();
+            roots
+        }
+
+        /// Verify the end-entity, as if the server also sent `intermediates`.
+        fn verify(
+            &self,
+            verifier: &ServerVerifier,
+            intermediates: &[CertificateDer<'static>],
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            verifier.verify_server_cert(
+                &self.end_entity,
+                intermediates,
+                &ServerName::try_from(SERVER_NAME).unwrap(),
+                &[],
+                UnixTime::now(),
+            )
+        }
+    }
+
+    fn ca_params(common_name: &str) -> CertificateParams {
+        let mut params = CertificateParams::new(vec![]).unwrap();
+        params
+            .distinguished_name
+            .push(DnType::CommonName, common_name);
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params
+    }
+
     /// Make a verifier whose configuration lives in `temp` and uses `cache_dir`.
     fn verifier(
         temp: &TempDir,
         cache_dir: &Path,
         intermediates: bool,
+    ) -> Result<ServerVerifier, rustls::Error> {
+        verifier_with_roots(temp, cache_dir, intermediates, RootCertStore::empty())
+    }
+
+    fn verifier_with_roots(
+        temp: &TempDir,
+        cache_dir: &Path,
+        intermediates: bool,
+        roots: RootCertStore,
     ) -> Result<ServerVerifier, rustls::Error> {
         let config_path = temp.path().join("config.toml");
         // nb. single quotes are a TOML literal string, so Windows paths survive.
@@ -474,11 +620,12 @@ mod tests {
                 ..Policy::default()
             },
             Some(config_path),
-            Arc::new(RootCertStore::empty()),
+            Arc::new(roots),
             Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
         )
     }
 
+    const SERVER_NAME: &str = "server.example";
     const TYPICAL_INTERMEDIATES: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../upki-cli/tests/data/typical-intermediates"
