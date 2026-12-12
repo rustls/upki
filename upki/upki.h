@@ -117,12 +117,31 @@ typedef enum upki_result {
    * No revocation data is present in the cache.
    */
   UPKI_ERR_REVOCATION_NO_DATA = 76,
+  /**
+   * Failed to decode an intermediates file.
+   */
+  UPKI_ERR_INTERMEDIATES_FILE_DECODE = 96,
+  /**
+   * Failed to read an intermediates file or directory.
+   */
+  UPKI_ERR_INTERMEDIATES_FILE_READ = 97,
+  /**
+   * No intermediates are present in the cache.
+   */
+  UPKI_ERR_INTERMEDIATES_NO_DATA = 98,
 } upki_result;
 
 /**
  * Opaque type representing a `upki::Config`.
  */
 typedef struct upki_config upki_config;
+
+/**
+ * Opaque type holding a collection of intermediate certificates.
+ *
+ * This is immutable once created, so it may be read from several threads at once.
+ */
+typedef struct upki_intermediates upki_intermediates;
 
 /**
  * A DER-encoded certificate.
@@ -184,5 +203,66 @@ enum upki_result upki_config_new(const char *path, struct upki_config **out);
  * or null (in which case this is a no-op).
  */
 void upki_config_free(struct upki_config *config);
+
+/**
+ * Load the intermediate certificates from the local cache described by `config`.
+ *
+ * These certificates are **not** trusted: they are only useful as additional candidates
+ * when building a path from an end-entity certificate to a trust anchor.
+ *
+ * On success, writes the collection pointer to `out` and returns `UPKI_OK`.
+ * The caller is responsible for freeing the collection with `upki_intermediates_free`.
+ *
+ * If intermediate preloading is not enabled in the configuration, this succeeds and
+ * the collection is empty.  If it is enabled, but the cache has not been populated,
+ * this returns `UPKI_ERR_INTERMEDIATES_NO_DATA`.
+ *
+ * # Safety
+ *
+ * - `config` must be a valid pointer returned by `upki_config_new`.
+ * - `out` must be a pointer to writable, properly-aligned storage for a pointer.
+ *
+ * Returns `UPKI_ERR_NULL_POINTER` if either is `NULL`.
+ */
+enum upki_result upki_intermediates_load(const struct upki_config *config,
+                                         struct upki_intermediates **out);
+
+/**
+ * Return the number of certificates in `intermediates`.
+ *
+ * # Safety
+ *
+ * `intermediates` must be a valid pointer returned by `upki_intermediates_load`,
+ * or null (in which case this returns zero).
+ */
+uintptr_t upki_intermediates_len(const struct upki_intermediates *intermediates);
+
+/**
+ * Borrow the certificate at `index` in `intermediates`.
+ *
+ * Valid values of `index` are zero up to (but not including) the value returned by
+ * `upki_intermediates_len`.  For any other `index`, the returned `data` is `NULL` and
+ * `len` is zero.
+ *
+ * The returned `data` points into `intermediates`: it must not be freed, and must not
+ * be used after `upki_intermediates_free` is called on `intermediates`.
+ *
+ * # Safety
+ *
+ * `intermediates` must be a valid pointer returned by `upki_intermediates_load`,
+ * or null (in which case the returned `data` is `NULL` and `len` is zero).
+ */
+struct upki_certificate_der upki_intermediates_get(const struct upki_intermediates *intermediates,
+                                                   uintptr_t index);
+
+/**
+ * Free a `upki_intermediates` created by `upki_intermediates_load`.
+ *
+ * # Safety
+ *
+ * `intermediates` must be a valid pointer returned by `upki_intermediates_load`,
+ * or null (in which case this is a no-op).
+ */
+void upki_intermediates_free(struct upki_intermediates *intermediates);
 
 #endif  /* UPKI_H */
