@@ -307,6 +307,7 @@ impl From<Error> for upki_result {
             Error::NoCacheDirectoryFound => Self::UPKI_ERR_NO_CACHE_DIR,
             Error::NoConfigDirectoryFound => Self::UPKI_ERR_NO_CONFIG_DIR,
             Error::NoValidHomeDirectory => Self::UPKI_ERR_NO_HOME_DIR,
+            Error::Intermediates(_) => Self::UPKI_ERR_UNKNOWN,
             Error::Revocation(revocation::Error::CertainlyRevoked) => Self::UPKI_REVOCATION_REVOKED,
             Error::Revocation(revocation::Error::FileDecode { .. }) => {
                 Self::UPKI_ERR_REVOCATION_FILE_DECODE
