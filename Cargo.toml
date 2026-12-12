@@ -25,6 +25,7 @@ insta-cmd = "0.7"
 jiff = { version = "1", default-features = false, features = ["alloc"] }
 openssl-sys = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["charset", "http2", "json"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 regex = "1.12"
 rustls = { version = "0.23", default-features = false }
 rustls-pki-types = "1.13"

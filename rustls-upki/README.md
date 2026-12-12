@@ -18,6 +18,27 @@ arranged by your packager).
 [PACKAGING.md]: https://github.com/rustls/upki/blob/main/PACKAGING.md
 [`ServerCertVerifier`]: https://docs.rs/rustls/latest/rustls/client/danger/trait.ServerCertVerifier.html
 
+## Intermediate preloading
+
+Some servers are misconfigured, and send only their own certificate rather than
+the intermediate certificates needed to link it to a trusted root. Browsers
+tolerate this, so it often goes unnoticed.
+
+upki can keep a local copy of the intermediate certificates disclosed by publicly
+trusted certificate authorities. If this is enabled, the verifier uses them
+as additional candidates when building a path to one of its trusted roots,
+alongside whatever the server sent. They are not trusted in themselves: a
+certificate is still only accepted if it chains to a trusted root.
+
+This is off by default. To enable it, add an `[intermediates]` section to the
+upki configuration file, and then fetch the data (typically `upki fetch`):
+
+```toml
+[intermediates]
+```
+
+The intermediates are read once, when the verifier is constructed.
+
 ## Error-handling policy
 
 `ServerVerifier::new` takes a [`Policy`] that controls how to behave in cases
