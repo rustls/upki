@@ -16,7 +16,7 @@ use rustls::{
 use upki::revocation::{
     self, CertSerial, CtTimestamp, IssuerSpkiHash, RevocationCheckInput, RevocationStatus, Store,
 };
-use upki::{self, Config, ConfigPath};
+use upki::{self, Config, ConfigPath, intermediates};
 use webpki::sct::Error::UnsupportedSctVersion;
 use webpki::{EndEntityCert, ExtendedKeyUsage, InvalidNameContext, PathBuilder, VerifiedPath};
 
@@ -27,6 +27,7 @@ pub struct ServerVerifier {
     roots: Arc<RootCertStore>,
     config: Config,
     policy: Policy,
+    intermediates: Vec<CertificateDer<'static>>,
 }
 
 impl ServerVerifier {
@@ -38,6 +39,11 @@ impl ServerVerifier {
     /// `config_path` points to where the upki configuration file can be found -- if it is
     /// [`None`] then it is searched for in usual places.  The configuration file is read and kept
     /// in memory during this construction, so later changes to it will not be respected.
+    ///
+    /// If the configuration enables intermediate preloading, the intermediate certificates
+    /// are also read and kept in memory during this construction.  Later updates to them
+    /// are not seen by this verifier: make a new one to pick them up.  It is not an error
+    /// if these have not been fetched yet; the verifier then works without them.
     ///
     /// A certificate which is acceptable in the normal way, issued by one of the `roots` and
     /// valid for the given server name, is then checked for revocation.  `policy` controls
@@ -75,12 +81,21 @@ impl ServerVerifier {
             let _ = policy.missing_data.as_result()?;
         };
 
+        // Preloaded intermediates only ever help path building, so lacking them is not
+        // an error.
+        let intermediates = match intermediates::load(&config) {
+            Ok(intermediates) => intermediates,
+            Err(intermediates::Error::NoData { .. }) => Vec::new(),
+            Err(error) => return Err(rustls::Error::General(error.to_string())),
+        };
+
         Ok(Self {
             provider,
             sha256,
             roots,
             config,
             policy,
+            intermediates,
         })
     }
 
@@ -230,6 +245,7 @@ impl fmt::Debug for ServerVerifier {
             policy,
             sha256: _,
             config,
+            intermediates,
         } = self;
 
         f.debug_struct("ServerVerifier")
@@ -237,6 +253,7 @@ impl fmt::Debug for ServerVerifier {
             .field("roots", &roots)
             .field("config", &config)
             .field("policy", &policy)
+            .field("intermediates", &intermediates.len())
             .finish_non_exhaustive()
     }
 }
@@ -383,4 +400,87 @@ pub(crate) fn ekp_for_values(values: impl Iterator<Item = usize>) -> ExtendedKey
         ExtendedKeyUsage::SERVER_AUTH_REPR => ExtendedKeyPurpose::ServerAuth,
         _ => ExtendedKeyPurpose::Other(values),
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn loads_intermediates() {
+        let temp = TempDir::new().unwrap();
+        let verifier = verifier(&temp, Path::new(TYPICAL_INTERMEDIATES), true).unwrap();
+        assert_eq!(verifier.intermediates.len(), 3);
+        assert!(format!("{verifier:?}").contains("intermediates: 3"));
+    }
+
+    #[test]
+    fn no_intermediates_unless_enabled() {
+        let temp = TempDir::new().unwrap();
+        let verifier = verifier(&temp, Path::new(TYPICAL_INTERMEDIATES), false).unwrap();
+        assert!(verifier.intermediates.is_empty());
+    }
+
+    #[test]
+    fn tolerates_unfetched_intermediates() {
+        let temp = TempDir::new().unwrap();
+        let verifier = verifier(&temp, temp.path(), true).unwrap();
+        assert!(verifier.intermediates.is_empty());
+    }
+
+    #[test]
+    fn rejects_corrupt_intermediates() {
+        let temp = TempDir::new().unwrap();
+        let cache = temp.path().join("intermediates");
+        fs::create_dir(&cache).unwrap();
+        fs::write(
+            cache.join("00.pem"),
+            b"-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+
+        let error = verifier(&temp, temp.path(), true).unwrap_err();
+        assert!(
+            matches!(&error, rustls::Error::General(message) if message.contains("00.pem")),
+            "unexpected error {error:?}"
+        );
+    }
+
+    /// Make a verifier whose configuration lives in `temp` and uses `cache_dir`.
+    fn verifier(
+        temp: &TempDir,
+        cache_dir: &Path,
+        intermediates: bool,
+    ) -> Result<ServerVerifier, rustls::Error> {
+        let config_path = temp.path().join("config.toml");
+        // nb. single quotes are a TOML literal string, so Windows paths survive.
+        let mut config = format!(
+            "cache-dir = '{}'\n[revocation]\nfetch-url = ''\n",
+            cache_dir.display()
+        );
+        if intermediates {
+            config.push_str("[intermediates]\n");
+        }
+        fs::write(&config_path, config).unwrap();
+
+        ServerVerifier::new(
+            Policy {
+                missing_data: Outcome::Allowed,
+                ..Policy::default()
+            },
+            Some(config_path),
+            Arc::new(RootCertStore::empty()),
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )
+    }
+
+    const TYPICAL_INTERMEDIATES: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../upki-cli/tests/data/typical-intermediates"
+    );
 }
