@@ -9,7 +9,7 @@ User=upki
 Group=upki
 StateDirectory=upki
 StateDirectoryMode=0755
-CacheDirectory=upki/revocation
+CacheDirectory=upki
 CacheDirectoryMode=0755
 # The cache is read by TLS clients running as other users.
 UMask=0022
