@@ -1,5 +1,3 @@
-#![cfg(feature = "capi")]
-
 use std::path::PathBuf;
 use std::{env, fs};
 
