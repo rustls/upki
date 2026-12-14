@@ -6,6 +6,13 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+#define UPKI_VERSION_MAJOR 1
+#define UPKI_VERSION_MINOR 0
+#define UPKI_VERSION_PATCH 5
+
+/* Header version as 0xMMmmpp00 (major, minor, patch, reserved). */
+#define UPKI_VERSION_NUMBER 0x01000500u
+
 /**
  * Result type for upki C API functions.
  *
