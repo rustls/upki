@@ -26,14 +26,14 @@ use crate::data::{EVOLUTION, HttpRoot, TYPICAL};
 #[test]
 fn version() {
     let _filters = apply_common_filters();
-    assert_cmd_snapshot!(upki().arg("--version"), @r###"
+    assert_cmd_snapshot!(upki().arg("--version"), @"
     success: true
     exit_code: 0
     ----- stdout -----
-    upki 1.0.5
+    upki 2.0.0
 
     ----- stderr -----
-    "###);
+    ");
 }
 
 #[test]

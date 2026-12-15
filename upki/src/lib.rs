@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 
 use directories::ProjectDirs;
+use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod sha256;
@@ -33,11 +34,56 @@ use crate::intermediates::IntermediatesConfig;
 #[cfg(feature = "capi")]
 pub mod ffi;
 
+/// Main API for checking certificate paths.
+pub struct Store {
+    _config: Config,
+    policy: Policy,
+    revocation: Option<revocation::Store>,
+}
+
+impl Store {
+    /// Create a new `Store` with the given configuration.
+    pub fn new(policy: Policy, config: Config) -> Self {
+        Self {
+            revocation: config
+                .revocation
+                .as_ref()
+                .map(|_| revocation::Store::from_config(&config)),
+            _config: config,
+            policy,
+        }
+    }
+
+    /// Verify the certificate path represented by `certificates`.
+    ///
+    /// The first element in `certificates` **must** be the end-entity certificate.  The
+    /// end-entity certificate's issuer **must** be present in any of the certificates.
+    ///
+    /// Note this interface **only** checks the end-entity certificate for revocation.  It does
+    /// **not** check any of the certificates for validity: it assumes the caller has done any
+    /// required checks before calling this interface (path building, naming validation,
+    /// expiry checking, etc.).
+    pub fn check_path(&self, certificates: &[CertificateDer<'_>]) -> Result<(), Error> {
+        if let Some(revocation) = &self.revocation {
+            revocation.check_path(certificates, &self.policy)?;
+        }
+
+        Ok(())
+    }
+}
+
 /// Update the local caches by fetching new data from the network.
 #[cfg(feature = "__fetch")]
 pub async fn fetch(dry_run: bool, config: &Config) -> Result<(), FetchError> {
-    revocation::fetch(dry_run, config).await?;
-    intermediates::fetch(dry_run, config).await
+    if let Some(revocation) = &config.revocation {
+        revocation
+            .fetch(dry_run, &config.revocation_cache_dir())
+            .await?;
+    }
+
+    intermediates::fetch(dry_run, config).await?;
+
+    Ok(())
 }
 
 /// `upki` configuration.
@@ -49,7 +95,7 @@ pub struct Config {
     pub cache_dir: PathBuf,
 
     /// Configuration for crlite-style revocation.
-    pub revocation: RevocationConfig,
+    pub revocation: Option<RevocationConfig>,
 
     /// Configuration for intermediate preloading.
     ///
@@ -89,18 +135,20 @@ impl Config {
     /// Return a sensible default configuration.
     pub fn try_default() -> Result<Self, Error> {
         let user_cache = project_dirs()?.cache_dir().to_owned();
-        Ok(Self {
-            cache_dir: match user_cache.exists() {
-                true => user_cache,
-                false => {
-                    let system_cache = platform::system_cache_dir()?;
-                    match system_cache.exists() {
-                        true => system_cache,
-                        false => user_cache,
-                    }
+        let cache_dir = match user_cache.exists() {
+            true => user_cache,
+            false => {
+                let system_cache = platform::system_cache_dir()?;
+                match system_cache.exists() {
+                    true => system_cache,
+                    false => user_cache,
                 }
-            },
-            revocation: RevocationConfig::default(),
+            }
+        };
+
+        Ok(Self {
+            revocation: Some(RevocationConfig::default()),
+            cache_dir,
             intermediates: None,
         })
     }
@@ -221,6 +269,48 @@ mod platform {
         .join(PREFIX)
         .join("cache"))
     }
+}
+
+/// Controls the error behavior of this crate.
+#[derive(Debug)]
+pub struct Policy {
+    /// What to do if upki filter data is missing
+    pub missing_data: Outcome,
+
+    /// What to do if upki filter data does not cover a certificate
+    ///
+    /// A certificate can be not covered by the crlite filter if:
+    ///
+    /// - the data is out of date, perhaps because it has not been fetched recently.
+    /// - the data does not cover the certificate, because the backend processing does not cover
+    ///   it (at the time of writing, this is the case for some certifcates).
+    pub cert_not_covered: Outcome,
+
+    /// What to do if certificate was not logged in CT
+    pub cert_has_no_scts: Outcome,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            missing_data: Outcome::Error,
+            cert_not_covered: Outcome::Allowed,
+            cert_has_no_scts: Outcome::Allowed,
+        }
+    }
+}
+
+/// For a given item in a [`Policy`], controls what the outcome is.
+#[derive(Debug)]
+pub enum Outcome {
+    /// It's not an error.
+    Allowed,
+
+    /// The certificate is treated as revoked.
+    TreatAsRevoked,
+
+    /// Yield an error.
+    Error,
 }
 
 /// Errors for the upki library API.

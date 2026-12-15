@@ -4,6 +4,8 @@ use core::iter;
 use core::str::FromStr;
 use core::{fmt, str};
 use std::io;
+#[cfg(feature = "__fetch")]
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -23,39 +25,16 @@ use webpki::sct::Error::UnsupportedSctVersion;
 use crate::fetch::FetchError;
 #[cfg(feature = "__fetch")]
 use crate::fetch::{FetchContext, Plan};
-use crate::{Config, sha256};
+use crate::{Config, Outcome, Policy, sha256};
 
 pub(crate) mod index;
 use index::Index;
 
 pub use crate::data::{Manifest, ManifestFile};
 
-/// Update the local revocation cache by fetching updates over the network.
-///
-/// `dry_run` means this call fetches the new manifest, but does not fetch any
-/// required files; but the necessary files are printed to stdout.  Therefore
-/// such a call is not completely "dry" -- perhaps "moist".
-#[cfg(feature = "__fetch")]
-pub(crate) async fn fetch(dry_run: bool, config: &Config) -> Result<(), FetchError> {
-    let cache_dir = config.revocation_cache_dir();
-    debug!(
-        "fetching {} into {:?}...",
-        &config.revocation.fetch_url, &cache_dir,
-    );
-
-    FetchContext {
-        cache_dir,
-        fetch_url: &config.revocation.fetch_url,
-        managed_extensions: MANAGED_EXTENSIONS,
-        post_process: Some(&RevocationIndexer),
-    }
-    .fetch(dry_run)
-    .await
-}
-
 /// Revocation data store used for querying the revocation status of certificates.
 pub struct Store {
-    cache_dir: PathBuf,
+    pub(crate) cache_dir: PathBuf,
 }
 
 impl Store {
@@ -65,6 +44,42 @@ impl Store {
     pub fn from_config(config: &Config) -> Self {
         Self {
             cache_dir: config.revocation_cache_dir(),
+        }
+    }
+
+    pub(crate) fn check_path(
+        &self,
+        certificates: &[CertificateDer<'_>],
+        policy: &Policy,
+    ) -> Result<(), crate::Error> {
+        let input = RevocationCheckInput::from_certificates(certificates)?;
+        if input.sct_timestamps.is_empty() {
+            match policy.cert_has_no_scts {
+                Outcome::Allowed => {}
+                Outcome::TreatAsRevoked => return Err(Error::CertainlyRevoked.into()),
+                Outcome::Error => return Err(Error::NoScts.into()),
+            }
+        }
+
+        match self.check(&input) {
+            Ok(status) => match status {
+                RevocationStatus::NotRevoked => Ok(()),
+                RevocationStatus::CertainlyRevoked => Err(Error::CertainlyRevoked.into()),
+                RevocationStatus::NotCoveredByRevocationData => match policy.cert_not_covered {
+                    Outcome::Allowed => Ok(()),
+                    Outcome::TreatAsRevoked => Err(Error::CertainlyRevoked.into()),
+                    Outcome::Error => Err(Error::NoData {
+                        path: self.cache_dir.clone(),
+                    }
+                    .into()),
+                },
+            },
+            Err(error @ Error::NoData { .. }) => match policy.missing_data {
+                Outcome::Allowed => Ok(()),
+                Outcome::TreatAsRevoked => Err(Error::CertainlyRevoked.into()),
+                Outcome::Error => Err(error.into()),
+            },
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -79,7 +94,7 @@ impl Store {
             &manifest,
             None::<iter::Empty<&str>>,
             &FetchContext {
-                cache_dir: self.cache_dir.clone(),
+                cache_dir: &self.cache_dir,
                 fetch_url: "https://.../",
                 managed_extensions: MANAGED_EXTENSIONS,
                 post_process: Some(&RevocationIndexer),
@@ -286,6 +301,27 @@ pub struct RevocationConfig {
     fetch_url: String,
 }
 
+impl RevocationConfig {
+    /// Update the local revocation cache by fetching updates over the network.
+    ///
+    /// `dry_run` means this call fetches the new manifest, but does not fetch any
+    /// required files; but the necessary files are printed to stdout.  Therefore
+    /// such a call is not completely "dry" -- perhaps "moist".
+    #[cfg(feature = "__fetch")]
+    pub(crate) async fn fetch(&self, dry_run: bool, cache_dir: &Path) -> Result<(), FetchError> {
+        debug!("fetching {} into {:?}...", &self.fetch_url, &cache_dir,);
+
+        FetchContext {
+            cache_dir,
+            fetch_url: &self.fetch_url,
+            managed_extensions: MANAGED_EXTENSIONS,
+            post_process: Some(&RevocationIndexer),
+        }
+        .fetch(dry_run)
+        .await
+    }
+}
+
 impl Default for RevocationConfig {
     fn default() -> Self {
         Self {
@@ -324,6 +360,8 @@ fn find_issuer<'a>(
 #[non_exhaustive]
 #[derive(Debug)]
 pub enum Error {
+    /// The end-entity certificate is certainly revoked.
+    CertainlyRevoked,
     /// Failed to decode a file.
     FileDecode {
         /// Underlying error.
@@ -394,6 +432,8 @@ pub enum Error {
     },
     /// No issuer found for the end-entity certificate in the provided chain.
     NoIssuer,
+    /// No SCTs were found in the end-entity certificate.
+    NoScts,
     /// Certificate chains must contain at least one certificate.
     TooFewCertificates,
 }
@@ -401,6 +441,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::CertainlyRevoked => write!(f, "end-entity certificate is certainly revoked"),
             Self::FileDecode { path, .. } => match path {
                 Some(path) => write!(f, "cannot decode file {path:?}"),
                 None => write!(f, "cannot decode file"),
@@ -439,6 +480,7 @@ impl fmt::Display for Error {
             }
             Self::NoData { path } => write!(f, "no revocation data found at {path:?}"),
             Self::NoIssuer => write!(f, "no issuer found for end-entity certificate"),
+            Self::NoScts => write!(f, "no SCTs found in end-entity certificate"),
             Self::TooFewCertificates => {
                 write!(f, "certificate chain must contain at least 2 certificates")
             }
@@ -449,6 +491,7 @@ impl fmt::Display for Error {
 impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
+            Self::CertainlyRevoked => None,
             Self::FileDecode { error, .. } => Some(&**error),
             Self::FileRead { error, .. } => Some(error),
             Self::FilenameTooLong { .. } => None,
@@ -462,6 +505,7 @@ impl StdError for Error {
             Self::InvalidTimestamp { .. } => None,
             Self::NoData { .. } => None,
             Self::NoIssuer => None,
+            Self::NoScts => None,
             Self::TooFewCertificates => None,
         }
     }
