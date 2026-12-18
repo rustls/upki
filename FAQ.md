@@ -4,6 +4,13 @@ This page collects common questions and answers about upki's current behavior.
 See the [README](README.md) and [PACKAGING.md](PACKAGING.md) for detailed deployment
 guidance.
 
+## General
+
+### Is it upki or μpki?
+
+It's upki, with a lowercase "u" for "universal". It is not the lowercase Greek
+letter "μ" (mu) which often stands-in for "micro".
+
 ## Architecture
 
 ### Does using upki require running a daemon?
@@ -50,6 +57,34 @@ Not through the currently supplied data and integrations. They target public
 web PKI server certificates. Private PKI and client certificates need a separate
 revocation policy and data source.
 
+### Can I use upki's revocation module or CRLite without SCTs?
+
+No. CRLite uses Certificate Transparency (CT) logs to identify the certificates
+it builds its filters from. The [CRLite Clubcard format][cache-spec] records the
+time range each filter covers for each log. To check a certificate, upki needs
+at least one Signed Certificate Timestamp (SCT) whose log ID and timestamp fall
+within a filter's coverage. Without one, the check is inconclusive.
+
+Outside the public web PKI, traditional certificate revocation lists (CRLs)
+are usually a better fit. They let a verifier check a certificate's serial
+number against its issuer's list of revoked certificates without relying on CT.
+Private PKIs typically have less CRL data to distribute because they have fewer
+issuers and fewer revocations, and operators can often deliver CRL updates
+through the same channel they use for private trust anchors.
+
+### Does libupki accept external SCTs?
+
+No. Delivery through a TLS handshake extension or a stapled OCSP response is
+extremely rare, so libupki's C API only reads SCTs embedded in the end-entity
+certificate.
+
+You can build your own interface on the [revocation specification][cache-spec]
+and supply the lookup inputs separately. If you accept external SCTs, you must
+verify their signatures for the certificate using trusted CT log keys before
+using their log IDs and timestamps. In Rust, you can pass those values to
+`RevocationCheckInput::new` along with the certificate serial number and issuer
+SPKI hash.
+
 ### What does “not covered” mean? Is it the same as “not revoked”?
 
 No, they are not the same. `NotCoveredByRevocationData` is an inconclusive result.
@@ -82,6 +117,22 @@ public or network-local mirrors. The [`upki-mirror`][upki-mirror] tooling can
 be used to set up your own mirror.
 
 [upki-mirror]: ./upki-mirror/README.md
+
+### Does using upki make me dependent on Mozilla?
+
+The default upki mirror serves revocation data produced by Mozilla. Almost all
+Linux distributions already rely on Mozilla for their bundle of trust anchors,
+so using Mozilla's revocation data extends an existing dependency for those
+distributions.
+
+If this is a concern you can also provide your own mirror populated from your
+own revocation sources. The [CRLite tools][crlite] used by Mozilla to produce
+the upstream revocation information can be used independently to aggregate
+certificate revocation lists (CRLs) and build Clubcard filters. Once you've done
+that, you can configure your own upki mirror to publish those filters in a upki
+compatible manner.
+
+[crlite]: https://github.com/mozilla/crlite
 
 ### How is downloaded revocation data authenticated?
 
