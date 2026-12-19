@@ -1,15 +1,15 @@
 #![allow(non_camel_case_types)]
 
 use core::ffi::c_char;
+use core::{ptr, slice};
 use std::ffi::CStr;
 use std::panic::catch_unwind;
 use std::path::Path;
-use std::slice;
 
 use rustls_pki_types::CertificateDer;
 
 use crate::revocation::{self, RevocationCheckInput, RevocationStatus, Store};
-use crate::{Config, ConfigPath, Error};
+use crate::{Config, ConfigPath, Error, intermediates};
 
 /// Check the revocation status of a certificate.
 ///
@@ -128,6 +128,113 @@ pub unsafe extern "C" fn upki_config_free(config: *mut upki_config) {
     }
 }
 
+/// Opaque type holding a collection of intermediate certificates.
+///
+/// This is immutable once created, so it may be read from several threads at once.
+pub struct upki_intermediates(Vec<CertificateDer<'static>>);
+
+/// Load the intermediate certificates from the local cache described by `config`.
+///
+/// These certificates are **not** trusted: they are only useful as additional candidates
+/// when building a path from an end-entity certificate to a trust anchor.
+///
+/// On success, writes the collection pointer to `out` and returns `UPKI_OK`.
+/// The caller is responsible for freeing the collection with `upki_intermediates_free`.
+///
+/// If intermediate preloading is not enabled in the configuration, this succeeds and
+/// the collection is empty.  If it is enabled, but the cache has not been populated,
+/// this returns `UPKI_ERR_INTERMEDIATES_NO_DATA`.
+///
+/// # Safety
+///
+/// - `config` must be a valid pointer returned by `upki_config_new`.
+/// - `out` must be a pointer to writable, properly-aligned storage for a pointer.
+///
+/// Returns `UPKI_ERR_NULL_POINTER` if either is `NULL`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn upki_intermediates_load(
+    config: *const upki_config,
+    out: *mut *mut upki_intermediates,
+) -> upki_result {
+    catch_unwind(|| {
+        if config.is_null() || out.is_null() {
+            return upki_result::UPKI_ERR_NULL_POINTER;
+        }
+
+        let config = unsafe { &(*config).0 };
+        match intermediates::load(config) {
+            Ok(certs) => {
+                unsafe { *out = Box::into_raw(Box::new(upki_intermediates(certs))) };
+                upki_result::UPKI_OK
+            }
+            Err(err) => Error::Intermediates(err).into(),
+        }
+    })
+    .unwrap_or(upki_result::UPKI_ERR_PANICKED)
+}
+
+/// Return the number of certificates in `intermediates`.
+///
+/// # Safety
+///
+/// `intermediates` must be a valid pointer returned by `upki_intermediates_load`,
+/// or null (in which case this returns zero).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn upki_intermediates_len(intermediates: *const upki_intermediates) -> usize {
+    match intermediates.is_null() {
+        true => 0,
+        false => unsafe { &(*intermediates).0 }.len(),
+    }
+}
+
+/// Borrow the certificate at `index` in `intermediates`.
+///
+/// Valid values of `index` are zero up to (but not including) the value returned by
+/// `upki_intermediates_len`.  For any other `index`, the returned `data` is `NULL` and
+/// `len` is zero.
+///
+/// The returned `data` points into `intermediates`: it must not be freed, and must not
+/// be used after `upki_intermediates_free` is called on `intermediates`.
+///
+/// # Safety
+///
+/// `intermediates` must be a valid pointer returned by `upki_intermediates_load`,
+/// or null (in which case the returned `data` is `NULL` and `len` is zero).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn upki_intermediates_get(
+    intermediates: *const upki_intermediates,
+    index: usize,
+) -> upki_certificate_der {
+    let cert = match intermediates.is_null() {
+        true => None,
+        false => unsafe { &(*intermediates).0 }.get(index),
+    };
+
+    match cert {
+        Some(cert) => upki_certificate_der {
+            data: cert.as_ptr(),
+            len: cert.len(),
+        },
+        None => upki_certificate_der {
+            data: ptr::null(),
+            len: 0,
+        },
+    }
+}
+
+/// Free a `upki_intermediates` created by `upki_intermediates_load`.
+///
+/// # Safety
+///
+/// `intermediates` must be a valid pointer returned by `upki_intermediates_load`,
+/// or null (in which case this is a no-op).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn upki_intermediates_free(intermediates: *mut upki_intermediates) {
+    if !intermediates.is_null() {
+        drop(unsafe { Box::from_raw(intermediates) });
+    }
+}
+
 /// A DER-encoded certificate.
 #[repr(C)]
 pub struct upki_certificate_der {
@@ -201,6 +308,14 @@ pub enum upki_result {
     UPKI_ERR_REVOCATION_INDEX_DECODE = 75,
     /// No revocation data is present in the cache.
     UPKI_ERR_REVOCATION_NO_DATA = 76,
+
+    // Errors from upki::intermediates::Error
+    /// Failed to decode an intermediates file.
+    UPKI_ERR_INTERMEDIATES_FILE_DECODE = 96,
+    /// Failed to read an intermediates file or directory.
+    UPKI_ERR_INTERMEDIATES_FILE_READ = 97,
+    /// No intermediates are present in the cache.
+    UPKI_ERR_INTERMEDIATES_NO_DATA = 98,
 }
 
 impl upki_result {
@@ -249,6 +364,11 @@ impl upki_result {
             }
             Self::UPKI_ERR_REVOCATION_INDEX_DECODE => c"failed to decode the index file",
             Self::UPKI_ERR_REVOCATION_NO_DATA => c"no revocation data is present in the cache",
+            Self::UPKI_ERR_INTERMEDIATES_FILE_DECODE => c"failed to decode an intermediates file",
+            Self::UPKI_ERR_INTERMEDIATES_FILE_READ => {
+                c"failed to read an intermediates file or directory"
+            }
+            Self::UPKI_ERR_INTERMEDIATES_NO_DATA => c"no intermediates are present in the cache",
         }
     }
 
@@ -280,6 +400,9 @@ impl upki_result {
         Self::UPKI_ERR_REVOCATION_TOO_FEW_CERTS,
         Self::UPKI_ERR_REVOCATION_INDEX_DECODE,
         Self::UPKI_ERR_REVOCATION_NO_DATA,
+        Self::UPKI_ERR_INTERMEDIATES_FILE_DECODE,
+        Self::UPKI_ERR_INTERMEDIATES_FILE_READ,
+        Self::UPKI_ERR_INTERMEDIATES_NO_DATA,
     ];
 }
 
@@ -291,6 +414,15 @@ impl From<Error> for upki_result {
             Error::NoCacheDirectoryFound => Self::UPKI_ERR_NO_CACHE_DIR,
             Error::NoConfigDirectoryFound => Self::UPKI_ERR_NO_CONFIG_DIR,
             Error::NoValidHomeDirectory => Self::UPKI_ERR_NO_HOME_DIR,
+            Error::Intermediates(intermediates::Error::FileDecode { .. }) => {
+                Self::UPKI_ERR_INTERMEDIATES_FILE_DECODE
+            }
+            Error::Intermediates(intermediates::Error::FileRead { .. }) => {
+                Self::UPKI_ERR_INTERMEDIATES_FILE_READ
+            }
+            Error::Intermediates(intermediates::Error::NoData { .. }) => {
+                Self::UPKI_ERR_INTERMEDIATES_NO_DATA
+            }
             Error::Revocation(revocation::Error::FileDecode { .. }) => {
                 Self::UPKI_ERR_REVOCATION_FILE_DECODE
             }
@@ -330,5 +462,150 @@ impl From<Error> for upki_result {
                 Self::UPKI_ERR_REVOCATION_NO_DATA
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::CString;
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn intermediates_load_typical() {
+        let typical = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../upki-cli/tests/data/typical-intermediates");
+        let (_temp, config) = config(&typical, true);
+        let expected = intermediates::load(unsafe { &(*config).0 }).unwrap();
+        assert_eq!(expected.len(), 3);
+
+        let mut loaded = ptr::null_mut();
+        let result = unsafe { upki_intermediates_load(config, &mut loaded) };
+        assert!(matches!(result, upki_result::UPKI_OK));
+        assert!(!loaded.is_null());
+        // the collection does not borrow from the configuration
+        unsafe { upki_config_free(config) };
+
+        assert_eq!(unsafe { upki_intermediates_len(loaded) }, 3);
+        for (index, expected) in expected.iter().enumerate() {
+            let cert = unsafe { upki_intermediates_get(loaded, index) };
+            assert_eq!(
+                unsafe { slice::from_raw_parts(cert.data, cert.len) },
+                expected.as_ref()
+            );
+        }
+
+        for index in [3, usize::MAX] {
+            let cert = unsafe { upki_intermediates_get(loaded, index) };
+            assert!(cert.data.is_null());
+            assert_eq!(cert.len, 0);
+        }
+
+        unsafe { upki_intermediates_free(loaded) };
+    }
+
+    #[test]
+    fn intermediates_load_when_disabled() {
+        let typical = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../upki-cli/tests/data/typical-intermediates");
+        let (_temp, config) = config(&typical, false);
+
+        let mut loaded = ptr::null_mut();
+        let result = unsafe { upki_intermediates_load(config, &mut loaded) };
+        assert!(matches!(result, upki_result::UPKI_OK));
+        assert_eq!(unsafe { upki_intermediates_len(loaded) }, 0);
+        assert!(
+            unsafe { upki_intermediates_get(loaded, 0) }
+                .data
+                .is_null()
+        );
+
+        unsafe {
+            upki_intermediates_free(loaded);
+            upki_config_free(config);
+        }
+    }
+
+    #[test]
+    fn intermediates_load_errors() {
+        let empty = TempDir::new().unwrap();
+        let (_temp, config) = config(empty.path(), true);
+
+        let mut loaded = ptr::null_mut();
+        let result = unsafe { upki_intermediates_load(config, &mut loaded) };
+        assert!(matches!(
+            result,
+            upki_result::UPKI_ERR_INTERMEDIATES_NO_DATA
+        ));
+        assert!(loaded.is_null());
+
+        let cache = empty.path().join("intermediates");
+        fs::create_dir(&cache).unwrap();
+        fs::write(
+            cache.join("00.pem"),
+            b"-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        let result = unsafe { upki_intermediates_load(config, &mut loaded) };
+        assert!(matches!(
+            result,
+            upki_result::UPKI_ERR_INTERMEDIATES_FILE_DECODE
+        ));
+        assert!(loaded.is_null());
+
+        unsafe { upki_config_free(config) };
+    }
+
+    #[test]
+    fn intermediates_null_pointers() {
+        let empty = TempDir::new().unwrap();
+        let (_temp, config) = config(empty.path(), false);
+
+        let mut loaded = ptr::null_mut();
+        assert!(matches!(
+            unsafe { upki_intermediates_load(ptr::null(), &mut loaded) },
+            upki_result::UPKI_ERR_NULL_POINTER
+        ));
+        assert!(matches!(
+            unsafe { upki_intermediates_load(config, ptr::null_mut()) },
+            upki_result::UPKI_ERR_NULL_POINTER
+        ));
+        assert!(loaded.is_null());
+
+        assert_eq!(unsafe { upki_intermediates_len(ptr::null()) }, 0);
+        let cert = unsafe { upki_intermediates_get(ptr::null(), 0) };
+        assert!(cert.data.is_null());
+        assert_eq!(cert.len, 0);
+
+        unsafe {
+            upki_intermediates_free(ptr::null_mut());
+            upki_config_free(config);
+        }
+    }
+
+    /// Load a configuration which uses `cache_dir`, via the FFI.
+    ///
+    /// The returned `TempDir` holds the configuration file.
+    fn config(cache_dir: &Path, intermediates: bool) -> (TempDir, *mut upki_config) {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("config.toml");
+        // nb. single quotes are a TOML literal string, so Windows paths survive.
+        let mut toml = format!(
+            "cache-dir = '{}'\n[revocation]\nfetch-url = ''\n",
+            cache_dir.display()
+        );
+        if intermediates {
+            toml.push_str("[intermediates]\n");
+        }
+        fs::write(&path, toml).unwrap();
+
+        let path = CString::new(path.to_str().unwrap()).unwrap();
+        let mut config = ptr::null_mut();
+        let result = unsafe { upki_config_new(path.as_ptr(), &mut config) };
+        assert!(matches!(result, upki_result::UPKI_OK));
+        (temp, config)
     }
 }

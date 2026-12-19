@@ -109,7 +109,6 @@ impl Config {
         self.cache_dir.join("revocation")
     }
 
-    #[cfg(feature = "__fetch")]
     pub(crate) fn intermediates_cache_dir(&self) -> PathBuf {
         self.cache_dir.join("intermediates")
     }
@@ -247,6 +246,8 @@ pub enum Error {
     NoConfigDirectoryFound,
     /// The user's home directory could not be determined.
     NoValidHomeDirectory,
+    /// Error from the intermediates API.
+    Intermediates(intermediates::Error),
     /// Error from the revocation API.
     Revocation(revocation::Error),
 }
@@ -259,6 +260,7 @@ impl StdError for Error {
             Self::NoCacheDirectoryFound
             | Self::NoConfigDirectoryFound
             | Self::NoValidHomeDirectory => None,
+            Self::Intermediates(err) => Some(err),
             Self::Revocation(err) => Some(err),
         }
     }
@@ -276,8 +278,15 @@ impl fmt::Display for Error {
             Self::NoCacheDirectoryFound => write!(f, "no cache directory could be found"),
             Self::NoConfigDirectoryFound => write!(f, "no configuration directory could be found"),
             Self::NoValidHomeDirectory => write!(f, "could not determine user's home directory"),
+            Self::Intermediates(_) => write!(f, "intermediates error"),
             Self::Revocation(_) => write!(f, "revocation error"),
         }
+    }
+}
+
+impl From<intermediates::Error> for Error {
+    fn from(value: intermediates::Error) -> Self {
+        Self::Intermediates(value)
     }
 }
 

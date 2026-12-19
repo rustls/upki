@@ -21,7 +21,7 @@ directories.workspace = true
 hex.workspace = true
 jiff = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
-rustls-pki-types.workspace = true
+rustls-pki-types = { workspace = true, features = ["std"] }
 rustls-webpki.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, optional = true }
