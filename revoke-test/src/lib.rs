@@ -5,6 +5,8 @@ use std::time::SystemTime;
 use aws_lc_rs::digest::{SHA256, digest};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
+#[cfg(feature = "__bench_codspeed")] // Silence unused dev-dependency warnings
+use codspeed_criterion_compat as _;
 use eyre::Result;
 use serde::{Deserialize, Serialize};
 use tokio_rustls::rustls::pki_types::CertificateDer;
