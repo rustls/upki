@@ -141,8 +141,9 @@ pub struct upki_certificate_der {
 ///
 /// Values 0-15 indicate success (with specific status information).
 /// Values 16 and above indicate errors.
-#[derive(Clone, Copy)]
+#[non_exhaustive]
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub enum upki_result {
     /// Operation succeeded.
     UPKI_OK = 0,
