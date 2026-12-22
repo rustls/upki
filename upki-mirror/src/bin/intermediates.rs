@@ -49,7 +49,7 @@ async fn main() -> Result<(), Report> {
     let intermediates = csv::ReaderBuilder::new()
         .has_headers(true)
         .from_reader(&mut csv_bytes.as_ref())
-        .into_deserialize::<IntermediateData>()
+        .into_deserialize::<CertificateData>()
         .collect::<Result<Vec<_>, _>>()
         .wrap_err("failed to parse CSV")?;
 
@@ -59,7 +59,7 @@ async fn main() -> Result<(), Report> {
     // sha256-hash of their DER value.
     //
     // that means the manifest contains up to 256 items, and the filenames are small.
-    let mut buckets: HashMap<u8, Vec<IntermediateData>> = HashMap::new();
+    let mut buckets: HashMap<u8, Vec<CertificateData>> = HashMap::new();
 
     for i in intermediates {
         let der = CertificateDer::from_pem_slice(i.pem.as_bytes()).wrap_err("cannot parse PEM")?;
@@ -133,7 +133,7 @@ struct Opts {
 
 #[non_exhaustive]
 #[derive(Debug, Clone, Hash, Eq, PartialEq, Deserialize)]
-struct IntermediateData {
+struct CertificateData {
     #[serde(rename = "Subject")]
     subject: String,
 
