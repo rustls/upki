@@ -56,8 +56,10 @@ async fn main() -> Result<(), Report> {
 
     println!("we have {} rows", rows.len());
 
-    let mut roots = Vec::new();
-    let mut intermediates = Vec::new();
+    // Subject names of the roots, and of the intermediates that chain to a root.
+    let mut trusted = HashSet::new();
+    let mut root_count = 0usize;
+    let mut candidates = Vec::new();
     let mut revoked_count = 0usize;
     let mut other_count = 0usize;
     let mut wrong_usage_count = 0usize;
@@ -70,19 +72,52 @@ async fn main() -> Result<(), Report> {
             continue;
         }
 
+        let (_, cert) = X509Certificate::from_der(&der)
+            .wrap_err_with(|| format!("cannot parse certificate in {row:?}"))?;
+
         match row.record_type {
-            RecordType::Root => roots.push(row),
-            RecordType::Intermediate if !allows_server_auth(&der)? => wrong_usage_count += 1,
-            RecordType::Intermediate => intermediates.push(row),
+            RecordType::Root => {
+                trusted.insert(cert.subject().as_raw().to_vec());
+                root_count += 1;
+            }
+            RecordType::Intermediate if !allows_server_auth(&cert)? => wrong_usage_count += 1,
+            RecordType::Intermediate => candidates.push(Candidate {
+                subject: cert.subject().as_raw().to_vec(),
+                issuer: cert.issuer().as_raw().to_vec(),
+                row,
+            }),
             RecordType::Other => other_count += 1,
+        }
+    }
+
+    // Keep each candidate whose issuer is a root or a candidate that is already
+    // kept. The report doesn't list issuers before the certificates they issue,
+    // so repeat until a pass keeps no more candidates.
+    let mut intermediates = Vec::new();
+    loop {
+        let (chained, rest) = candidates
+            .into_iter()
+            .partition::<Vec<_>, _>(|c| trusted.contains(&c.issuer));
+        candidates = rest;
+
+        if chained.is_empty() {
+            break;
+        }
+
+        for c in chained {
+            trusted.insert(c.subject);
+            intermediates.push(c.row);
         }
     }
 
     println!("skipped {revoked_count} revoked rows and {other_count} rows of unknown type");
     println!("skipped {wrong_usage_count} intermediates not usable for server authentication");
     println!(
-        "we have {} roots and {} intermediates",
-        roots.len(),
+        "skipped {} intermediates that do not chain to a root",
+        candidates.len()
+    );
+    println!(
+        "we have {root_count} roots and {} intermediates",
         intermediates.len()
     );
 
@@ -206,13 +241,22 @@ impl CertificateData {
     }
 }
 
+/// An intermediate that might chain to a root.
+struct Candidate {
+    row: CertificateData,
+
+    /// The DER encoding of the subject name.
+    subject: Vec<u8>,
+
+    /// The DER encoding of the issuer name.
+    issuer: Vec<u8>,
+}
+
 /// Returns whether the extended key usage (EKU) extension of a certificate
 /// permits server authentication.
 ///
 /// A certificate without an EKU extension permits every usage.
-fn allows_server_auth(der: &CertificateDer<'_>) -> Result<bool, Report> {
-    let (_, cert) = X509Certificate::from_der(der).wrap_err("cannot parse certificate")?;
-
+fn allows_server_auth(cert: &X509Certificate<'_>) -> Result<bool, Report> {
     Ok(
         match cert
             .extended_key_usage()
