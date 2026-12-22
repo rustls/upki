@@ -1,5 +1,5 @@
 use core::time::Duration;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -29,7 +29,7 @@ async fn main() -> Result<(), Report> {
         .wrap_err("failed to create HTTP client")?;
 
     let response = client
-        .get("https://ccadb.my.salesforce-sites.com/mozilla/MozillaIntermediateCertsCSVReport")
+        .get("https://ccadb.my.salesforce-sites.com/ccadb/Report?Name=MozillaAllUnexpiredPEMs")
         .send()
         .await
         .wrap_err("records request failed")?;
@@ -46,14 +46,39 @@ async fn main() -> Result<(), Report> {
         .await
         .wrap_err("failed to receive CSV body")?;
 
-    let intermediates = csv::ReaderBuilder::new()
+    let rows = csv::ReaderBuilder::new()
         .has_headers(true)
         .from_reader(&mut csv_bytes.as_ref())
         .into_deserialize::<CertificateData>()
         .collect::<Result<Vec<_>, _>>()
         .wrap_err("failed to parse CSV")?;
 
-    println!("we have {} intermediates", intermediates.len());
+    println!("we have {} rows", rows.len());
+
+    let mut roots = Vec::new();
+    let mut intermediates = Vec::new();
+    let mut revoked_count = 0usize;
+    let mut other_count = 0usize;
+
+    for row in rows {
+        if !row.is_unrevoked() {
+            revoked_count += 1;
+            continue;
+        }
+
+        match row.record_type {
+            RecordType::Root => roots.push(row),
+            RecordType::Intermediate => intermediates.push(row),
+            RecordType::Other => other_count += 1,
+        }
+    }
+
+    println!("skipped {revoked_count} revoked rows and {other_count} rows of unknown type");
+    println!(
+        "we have {} roots and {} intermediates",
+        roots.len(),
+        intermediates.len()
+    );
 
     // we bucket intermediates into up to 256 files, by the first byte of the
     // sha256-hash of their DER value.
@@ -61,7 +86,16 @@ async fn main() -> Result<(), Report> {
     // that means the manifest contains up to 256 items, and the filenames are small.
     let mut buckets: HashMap<u8, Vec<CertificateData>> = HashMap::new();
 
+    // The report can list the same certificate more than once.
+    let mut seen = HashSet::new();
+    let mut duplicates = 0usize;
+
     for i in intermediates {
+        if !seen.insert(i.sha256) {
+            duplicates += 1;
+            continue;
+        }
+
         let der = CertificateDer::from_pem_slice(i.pem.as_bytes()).wrap_err("cannot parse PEM")?;
 
         // check hash matches
@@ -76,6 +110,8 @@ async fn main() -> Result<(), Report> {
             .or_default()
             .push(i);
     }
+
+    println!("skipped {duplicates} duplicate intermediates");
 
     let mut files = Vec::new();
     for (bucket, certs) in buckets {
@@ -131,24 +167,42 @@ struct Opts {
     manifest_comment: String,
 }
 
+/// One row of the `MozillaAllUnexpiredPEMs` report from the Common CA
+/// Database (CCADB).
 #[non_exhaustive]
 #[derive(Debug, Clone, Hash, Eq, PartialEq, Deserialize)]
 struct CertificateData {
-    #[serde(rename = "Subject")]
-    subject: String,
-
-    #[serde(rename = "Issuer")]
-    issuer: String,
-
-    #[serde(rename = "SHA256", with = "hex::serde")]
+    #[serde(rename = "SHA_256_Fingerprint", with = "hex::serde")]
     sha256: [u8; 32],
 
-    #[serde(rename = "Full CRL Issued By This CA")]
-    full_crl: String,
-
-    #[serde(rename = "PEM")]
+    #[serde(rename = "X.509_Certificate_PEM")]
     pem: String,
 
-    #[serde(rename = "JSON Array of Partitioned CRLs")]
-    json_crls: String,
+    #[serde(rename = "RecordType.Name")]
+    record_type: RecordType,
+
+    #[serde(rename = "Revocation_Status__c")]
+    revocation_status: String,
+}
+
+impl CertificateData {
+    /// Returns whether the report lists the certificate as not revoked.
+    ///
+    /// The status of a root is empty and the status of an unrevoked
+    /// intermediate is `Not Revoked`. Any other status means revoked.
+    fn is_unrevoked(&self) -> bool {
+        matches!(self.revocation_status.as_str(), "" | "Not Revoked")
+    }
+}
+
+#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, Deserialize)]
+enum RecordType {
+    #[serde(rename = "Root Certificate")]
+    Root,
+
+    #[serde(rename = "Intermediate Certificate")]
+    Intermediate,
+
+    #[serde(other)]
+    Other,
 }
