@@ -61,6 +61,8 @@ async fn main() -> Result<(), Report> {
     let mut other_count = 0usize;
 
     for row in rows {
+        row.check_hash()?;
+
         if !row.is_unrevoked() {
             revoked_count += 1;
             continue;
@@ -94,14 +96,6 @@ async fn main() -> Result<(), Report> {
         if !seen.insert(i.sha256) {
             duplicates += 1;
             continue;
-        }
-
-        let der = CertificateDer::from_pem_slice(i.pem.as_bytes()).wrap_err("cannot parse PEM")?;
-
-        // check hash matches
-        let actual_hash = digest(&SHA256, &der);
-        if i.sha256 != actual_hash.as_ref() {
-            return Err(anyhow!("cert {i:?} does not have correct hash"));
         }
 
         let bucket = i.sha256[0];
@@ -186,6 +180,19 @@ struct CertificateData {
 }
 
 impl CertificateData {
+    /// Checks that the row's fingerprint is the SHA-256 hash of its certificate.
+    fn check_hash(&self) -> Result<CertificateDer<'static>, Report> {
+        let der = CertificateDer::from_pem_slice(self.pem.as_bytes())
+            .wrap_err_with(|| format!("cannot parse PEM in {self:?}"))?;
+
+        let actual_hash = digest(&SHA256, &der);
+        if self.sha256 != actual_hash.as_ref() {
+            return Err(anyhow!("cert {self:?} does not have correct hash"));
+        }
+
+        Ok(der)
+    }
+
     /// Returns whether the report lists the certificate as not revoked.
     ///
     /// The status of a root is empty and the status of an unrevoked
