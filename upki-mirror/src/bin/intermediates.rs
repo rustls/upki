@@ -11,6 +11,7 @@ use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 use serde::Deserialize;
 use upki::revocation::{Manifest, ManifestFile};
+use x509_parser::prelude::{FromDer, X509Certificate};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Report> {
@@ -59,9 +60,10 @@ async fn main() -> Result<(), Report> {
     let mut intermediates = Vec::new();
     let mut revoked_count = 0usize;
     let mut other_count = 0usize;
+    let mut wrong_usage_count = 0usize;
 
     for row in rows {
-        row.check_hash()?;
+        let der = row.check_hash()?;
 
         if !row.is_unrevoked() {
             revoked_count += 1;
@@ -70,12 +72,14 @@ async fn main() -> Result<(), Report> {
 
         match row.record_type {
             RecordType::Root => roots.push(row),
+            RecordType::Intermediate if !allows_server_auth(&der)? => wrong_usage_count += 1,
             RecordType::Intermediate => intermediates.push(row),
             RecordType::Other => other_count += 1,
         }
     }
 
     println!("skipped {revoked_count} revoked rows and {other_count} rows of unknown type");
+    println!("skipped {wrong_usage_count} intermediates not usable for server authentication");
     println!(
         "we have {} roots and {} intermediates",
         roots.len(),
@@ -200,6 +204,24 @@ impl CertificateData {
     fn is_unrevoked(&self) -> bool {
         matches!(self.revocation_status.as_str(), "" | "Not Revoked")
     }
+}
+
+/// Returns whether the extended key usage (EKU) extension of a certificate
+/// permits server authentication.
+///
+/// A certificate without an EKU extension permits every usage.
+fn allows_server_auth(der: &CertificateDer<'_>) -> Result<bool, Report> {
+    let (_, cert) = X509Certificate::from_der(der).wrap_err("cannot parse certificate")?;
+
+    Ok(
+        match cert
+            .extended_key_usage()
+            .wrap_err("cannot parse extended key usage")?
+        {
+            Some(eku) => eku.value.server_auth || eku.value.any,
+            None => true,
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, Deserialize)]

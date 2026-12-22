@@ -2806,6 +2806,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "upki",
+ "x509-parser",
 ]
 
 [[package]]
