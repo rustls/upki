@@ -150,18 +150,28 @@ typedef struct upki_certificate_der {
 } upki_certificate_der;
 
 /**
- * Check the revocation status of a certificate.
+ * Check the revocation status of the end-entity certificate.
  *
- * The `certificates` array should contain the end-entity certificate first,
- * followed by any intermediate certificates needed to find the issuer.
+ * `certificates[0]` must be the end-entity certificate. The `certificates`
+ * array must include its issuer's certificate.
  *
- * Returns a `upki_result` indicating success (with revocation status) or an error.
+ * This function does not build or validate a certificate path. It does not
+ * verify certificate signatures or check peer identity, validity periods,
+ * name constraints, or key usage.
+ *
+ * Before calling this function, the caller must independently validate the
+ * path to a trust anchor in accordance with RFC 5280 and perform any required
+ * peer identity checks. Without successful validation, the caller must not
+ * use any result, including `UPKI_REVOCATION_NOT_REVOKED`, to accept a
+ * connection.
+ *
+ * Returns a `upki_result` indicating the revocation status or an error.
  *
  * # Safety
  *
  * - `config` must be a valid pointer returned by `upki_config_new`.
- * - `certificates` must point to `certificates_len` `upki_certificate` values.
- * - Each `upki_certificate` must have a valid `data` pointer to `len` bytes.
+ * - `certificates` must point to `certificates_len` `upki_certificate_der` values.
+ * - Each `upki_certificate_der` must have a valid `data` pointer to `len` bytes.
  */
 enum upki_result upki_check_revocation(const struct upki_config *config,
                                        const struct upki_certificate_der *certificates,
