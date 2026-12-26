@@ -1,5 +1,5 @@
 use core::time::Duration;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -11,6 +11,7 @@ use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 use serde::Deserialize;
 use upki::revocation::{Manifest, ManifestFile};
+use x509_parser::prelude::{FromDer, X509Certificate};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Report> {
@@ -29,7 +30,7 @@ async fn main() -> Result<(), Report> {
         .wrap_err("failed to create HTTP client")?;
 
     let response = client
-        .get("https://ccadb.my.salesforce-sites.com/mozilla/MozillaIntermediateCertsCSVReport")
+        .get("https://ccadb.my.salesforce-sites.com/ccadb/Report?Name=MozillaAllUnexpiredPEMs")
         .send()
         .await
         .wrap_err("records request failed")?;
@@ -46,28 +47,94 @@ async fn main() -> Result<(), Report> {
         .await
         .wrap_err("failed to receive CSV body")?;
 
-    let intermediates = csv::ReaderBuilder::new()
+    let rows = csv::ReaderBuilder::new()
         .has_headers(true)
         .from_reader(&mut csv_bytes.as_ref())
-        .into_deserialize::<IntermediateData>()
+        .into_deserialize::<CertificateData>()
         .collect::<Result<Vec<_>, _>>()
         .wrap_err("failed to parse CSV")?;
 
-    println!("we have {} intermediates", intermediates.len());
+    println!("we have {} rows", rows.len());
+
+    // Subject names of the roots, and of the intermediates that chain to a root.
+    let mut trusted = HashSet::new();
+    let mut root_count = 0usize;
+    let mut candidates = Vec::new();
+    let mut revoked_count = 0usize;
+    let mut other_count = 0usize;
+    let mut wrong_usage_count = 0usize;
+
+    for row in rows {
+        let der = row.check_hash()?;
+
+        if !row.is_unrevoked() {
+            revoked_count += 1;
+            continue;
+        }
+
+        let (_, cert) = X509Certificate::from_der(&der)
+            .wrap_err_with(|| format!("cannot parse certificate in {row:?}"))?;
+
+        match row.record_type {
+            RecordType::Root => {
+                trusted.insert(cert.subject().as_raw().to_vec());
+                root_count += 1;
+            }
+            RecordType::Intermediate if !allows_server_auth(&cert)? => wrong_usage_count += 1,
+            RecordType::Intermediate => candidates.push(Candidate {
+                subject: cert.subject().as_raw().to_vec(),
+                issuer: cert.issuer().as_raw().to_vec(),
+                row,
+            }),
+            RecordType::Other => other_count += 1,
+        }
+    }
+
+    // Keep each candidate whose issuer is a root or a candidate that is already
+    // kept. The report doesn't list issuers before the certificates they issue,
+    // so repeat until a pass keeps no more candidates.
+    let mut intermediates = Vec::new();
+    loop {
+        let (chained, rest) = candidates
+            .into_iter()
+            .partition::<Vec<_>, _>(|c| trusted.contains(&c.issuer));
+        candidates = rest;
+
+        if chained.is_empty() {
+            break;
+        }
+
+        for c in chained {
+            trusted.insert(c.subject);
+            intermediates.push(c.row);
+        }
+    }
+
+    println!("skipped {revoked_count} revoked rows and {other_count} rows of unknown type");
+    println!("skipped {wrong_usage_count} intermediates not usable for server authentication");
+    println!(
+        "skipped {} intermediates that do not chain to a root",
+        candidates.len()
+    );
+    println!(
+        "we have {root_count} roots and {} intermediates",
+        intermediates.len()
+    );
 
     // we bucket intermediates into up to 256 files, by the first byte of the
     // sha256-hash of their DER value.
     //
     // that means the manifest contains up to 256 items, and the filenames are small.
-    let mut buckets: HashMap<u8, Vec<IntermediateData>> = HashMap::new();
+    let mut buckets: HashMap<u8, Vec<CertificateData>> = HashMap::new();
+
+    // The report can list the same certificate more than once.
+    let mut seen = HashSet::new();
+    let mut duplicates = 0usize;
 
     for i in intermediates {
-        let der = CertificateDer::from_pem_slice(i.pem.as_bytes()).wrap_err("cannot parse PEM")?;
-
-        // check hash matches
-        let actual_hash = digest(&SHA256, &der);
-        if i.sha256 != actual_hash.as_ref() {
-            return Err(anyhow!("cert {i:?} does not have correct hash"));
+        if !seen.insert(i.sha256) {
+            duplicates += 1;
+            continue;
         }
 
         let bucket = i.sha256[0];
@@ -76,6 +143,8 @@ async fn main() -> Result<(), Report> {
             .or_default()
             .push(i);
     }
+
+    println!("skipped {duplicates} duplicate intermediates");
 
     let mut files = Vec::new();
     for (bucket, certs) in buckets {
@@ -131,24 +200,82 @@ struct Opts {
     manifest_comment: String,
 }
 
+/// One row of the `MozillaAllUnexpiredPEMs` report from the Common CA
+/// Database (CCADB).
 #[non_exhaustive]
 #[derive(Debug, Clone, Hash, Eq, PartialEq, Deserialize)]
-struct IntermediateData {
-    #[serde(rename = "Subject")]
-    subject: String,
-
-    #[serde(rename = "Issuer")]
-    issuer: String,
-
-    #[serde(rename = "SHA256", with = "hex::serde")]
+struct CertificateData {
+    #[serde(rename = "SHA_256_Fingerprint", with = "hex::serde")]
     sha256: [u8; 32],
 
-    #[serde(rename = "Full CRL Issued By This CA")]
-    full_crl: String,
-
-    #[serde(rename = "PEM")]
+    #[serde(rename = "X.509_Certificate_PEM")]
     pem: String,
 
-    #[serde(rename = "JSON Array of Partitioned CRLs")]
-    json_crls: String,
+    #[serde(rename = "RecordType.Name")]
+    record_type: RecordType,
+
+    #[serde(rename = "Revocation_Status__c")]
+    revocation_status: String,
+}
+
+impl CertificateData {
+    /// Checks that the row's fingerprint is the SHA-256 hash of its certificate.
+    fn check_hash(&self) -> Result<CertificateDer<'static>, Report> {
+        let der = CertificateDer::from_pem_slice(self.pem.as_bytes())
+            .wrap_err_with(|| format!("cannot parse PEM in {self:?}"))?;
+
+        let actual_hash = digest(&SHA256, &der);
+        if self.sha256 != actual_hash.as_ref() {
+            return Err(anyhow!("cert {self:?} does not have correct hash"));
+        }
+
+        Ok(der)
+    }
+
+    /// Returns whether the report lists the certificate as not revoked.
+    ///
+    /// The status of a root is empty and the status of an unrevoked
+    /// intermediate is `Not Revoked`. Any other status means revoked.
+    fn is_unrevoked(&self) -> bool {
+        matches!(self.revocation_status.as_str(), "" | "Not Revoked")
+    }
+}
+
+/// An intermediate that might chain to a root.
+struct Candidate {
+    row: CertificateData,
+
+    /// The DER encoding of the subject name.
+    subject: Vec<u8>,
+
+    /// The DER encoding of the issuer name.
+    issuer: Vec<u8>,
+}
+
+/// Returns whether the extended key usage (EKU) extension of a certificate
+/// permits server authentication.
+///
+/// A certificate without an EKU extension permits every usage.
+fn allows_server_auth(cert: &X509Certificate<'_>) -> Result<bool, Report> {
+    Ok(
+        match cert
+            .extended_key_usage()
+            .wrap_err("cannot parse extended key usage")?
+        {
+            Some(eku) => eku.value.server_auth || eku.value.any,
+            None => true,
+        },
+    )
+}
+
+#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, Deserialize)]
+enum RecordType {
+    #[serde(rename = "Root Certificate")]
+    Root,
+
+    #[serde(rename = "Intermediate Certificate")]
+    Intermediate,
+
+    #[serde(other)]
+    Other,
 }
